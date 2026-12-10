@@ -16,6 +16,7 @@ import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doAfterTextChanged
 import com.example.groceryapp.databinding.ActivityVoipBinding
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -113,6 +114,7 @@ class VoipActivity : AppCompatActivity() {
     private var callStartedAt = 0L
 
     private val logLines = ArrayDeque<String>()
+    private var scanning = false // a ping scan is running
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -140,6 +142,7 @@ class VoipActivity : AppCompatActivity() {
             }
         }
         binding.btnAnswer.setOnClickListener { answer() }
+        binding.btnScan.setOnClickListener { scanNetwork() }
         binding.btnDecline.setOnClickListener { decline() }
 
         // Changing "My SIP port" while idle re-opens the listening socket on the new port.
@@ -243,6 +246,57 @@ class VoipActivity : AppCompatActivity() {
         )
         if (body.isNotEmpty()) headers += "Content-Type" to "application/sdp"
         return SipMessage("$method ${call.remoteUri} SIP/2.0", headers, body)
+    }
+
+    // ==========================================================================================
+    // Network scanning (Ping / ICMP)
+    // ==========================================================================================
+
+    /**
+     * Pings every address on this Wi-Fi ([NetworkScanner]) and lists the devices that answered;
+     * tapping one fills "Other phone's IP". The pings are the ICMP packets seen in Wireshark.
+     */
+    private fun scanNetwork() {
+        val myIp = findLocalIpv4()
+        val subnet = myIp?.let { NetworkScanner.subnetOf(it) }
+        if (myIp == null || subnet == null) {
+            setStatus("Connect to Wi-Fi first")
+            return
+        }
+        scanning = true
+        binding.btnScan.isEnabled = false
+        binding.btnScan.text = "Scanning…"
+        log("Ping scan: $subnet.1 – $subnet.254 (ICMP)")
+        Thread({
+            val found = NetworkScanner.scan(myIp)
+            ui {
+                scanning = false
+                binding.btnScan.isEnabled = state == State.IDLE
+                binding.btnScan.text = "Scan network (Ping)"
+                log("Ping scan: ${found.size} device(s) replied")
+                found.forEach { log("  ✓ $it") }
+                showScanResults(found)
+            }
+        }, "ping-scan").start()
+    }
+
+    /** Lets the user pick one of the devices that answered the ping. */
+    private fun showScanResults(found: List<String>) {
+        if (found.isEmpty()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("No devices found")
+                .setMessage("No other device answered the ping. Check that both phones are on the same Wi-Fi.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Devices that answered (${found.size})")
+            .setItems(found.toTypedArray()) { _, which ->
+                if (state == State.IDLE) binding.etRemoteIp.setText(found[which])
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     // ==========================================================================================
@@ -663,6 +717,7 @@ class VoipActivity : AppCompatActivity() {
             State.INCOMING -> ""
         }
         listOf(binding.etRemoteIp, binding.etRemotePort, binding.etLocalPort).forEach { it.isEnabled = idle }
+        binding.btnScan.isEnabled = idle && !scanning
     }
 
     private fun setStatus(text: String) {
